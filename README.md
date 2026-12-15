@@ -1,0 +1,72 @@
+# Analy
+
+A Windows terminal app (TUI) that tracks how long each app is in the foreground,
+and shows your day / week / month in app usage, hourly activity, and stats —
+plus how many OpenCode skills are loaded on this machine.
+
+![Analy dashboard](assets/screenshot.png)
+
+## Features
+
+- **Dashboard** — today's total time, apps used, skills loaded, hourly chart,
+  per-app usage bars, stats (peak hour, focus time), a trend chart, and the
+  app you're using right now
+- **Analytics** — same picture over a day, week, or month
+- **Skills** — scans OpenCode skill roots on this machine and lists loaded
+  skills (a skill counts as loaded when its folder has a `SKILL.md`)
+- Local only: one SQLite database, no account, no sync, no network.
+  Foreground-app metadata only — no keystrokes, screenshots, or clipboard.
+
+## Run
+
+Requires Windows 10/11 and a stable Rust toolchain.
+
+```powershell
+cargo build --release
+.\target\release\win-analytics.exe
+```
+
+Or run without building first:
+
+```powershell
+cargo run --release
+```
+
+Data (database + config) is stored in `%APPDATA%\win-analytics\`
+(`analytics.db`, `config.toml`), created on first run. Set `WIN_ANALYTICS_HOME`
+to keep it somewhere else.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `Tab` or `1` / `2` / `3` | Cycle views / Dashboard / Analytics / Skills |
+| `h` / `←`, `l` / `→` | Previous / next period |
+| `g` | Jump back to today |
+| `r` | Refresh (re-scans skills) |
+| `/` | Command input — e.g. `/analytics week`, `/skills`, `/day`, `/prev`, `/next`, `/help`, `/quit` |
+| `q` | Quit |
+
+## Config
+
+`%APPDATA%\win-analytics\config.toml` (created with defaults on first run):
+
+```toml
+poll_secs = 2          # how often the foreground app is sampled
+idle_after_secs = 60   # idle longer than this doesn't count as app time
+store_titles = true    # false to not store window titles
+
+[categories]           # optional app grouping for analytics
+code = ["Code.exe", "devenv.exe"]
+browser = ["chrome.exe", "firefox.exe", "msedge.exe"]
+
+[opencode]
+skill_roots = []       # empty = default OpenCode skill roots
+```
+
+## How it works
+
+One binary, polling every 2 seconds: the collector reads the foreground
+window/process via Win32, a store thread merges samples into sessions in
+SQLite, and the TUI renders day/week/month aggregates from it.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the full design.
