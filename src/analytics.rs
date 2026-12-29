@@ -204,12 +204,8 @@ fn bucket_totals_inner(
         }
         RangeKind::Month => {
             let first = NaiveDate::from_ymd_opt(ref_date.year(), ref_date.month(), 1).unwrap();
-            let (_, end) = kind.bounds(ref_date);
             let mut d = first;
-            while {
-                let ds = d.format("%Y-%m-%dT%H:%M:%S").to_string();
-                ds < end
-            } {
+            while d.month() == first.month() {
                 let s = sum(at(d, 0), at(d, 0) + Duration::days(1))?;
                 out.push((d.format("%d").to_string(), s));
                 d += Duration::days(1);
@@ -221,10 +217,12 @@ fn bucket_totals_inner(
 
 pub fn fmt_dur(secs: i64) -> String {
     let (h, m) = (secs / 3600, (secs % 3600) / 60);
-    if h > 0 {
-        format!("{h}h {m}m")
-    } else {
-        format!("{m}m")
+    match (h, m, secs % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, 0) => format!("{m}m"),
+        (0, m, s) => format!("{m}m {s:02}s"),
+        (h, 0, _) => format!("{h}h"),
+        (h, m, _) => format!("{h}h {m:02}m"),
     }
 }
 

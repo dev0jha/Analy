@@ -1,5 +1,6 @@
 use crate::collector::Sample;
 use crate::config::Config;
+use crate::theme::{self, Theme};
 use anyhow::Result;
 use chrono::{DateTime, Local};
 use rusqlite::{params, Connection};
@@ -26,6 +27,10 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
+             CREATE TABLE IF NOT EXISTS preferences (
+               key TEXT PRIMARY KEY,
+               value TEXT NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS apps (
                id INTEGER PRIMARY KEY,
                exe_path TEXT UNIQUE NOT NULL,
@@ -45,6 +50,28 @@ impl Store {
              CREATE INDEX IF NOT EXISTS idx_sessions_time ON sessions(started_at);",
         )?;
         Ok(Store { conn, open: None })
+    }
+
+    pub fn load_theme(&self) -> Result<&'static Theme> {
+        use rusqlite::OptionalExtension;
+        let saved: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM preferences WHERE key='theme'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(saved
+            .as_deref()
+            .and_then(theme::find)
+            .unwrap_or(&theme::THEMES[0]))
+    }
+
+    pub fn save_theme(&self, theme: &Theme) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO preferences (key,value) VALUES ('theme',?1)",
+            [theme.name],
+        )?;
+        Ok(())
     }
 
     pub fn ingest(&mut self, s: &Sample, cfg: &Config) -> Result<()> {

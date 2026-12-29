@@ -41,11 +41,27 @@ to keep it somewhere else.
 | Key | Action |
 |---|---|
 | `Tab` or `1` / `2` / `3` | Cycle views / Dashboard / Analytics / Skills |
+| `d` / `w` / `m` | Today / week / month |
+| `t` | Switch between total activity and the top app's trend |
+| `b` | Toggle the dotted line and bar chart |
+| `c` | Cycle through built-in color themes |
+| `?` | Toggle help |
 | `h` / `←`, `l` / `→` | Previous / next period |
 | `g` | Jump back to today |
 | `r` | Refresh (re-scans skills) |
 | `/` | Command input — e.g. `/analytics week`, `/skills`, `/day`, `/prev`, `/next`, `/help`, `/quit` |
 | `q` | Quit |
+
+## Themes
+
+Press `c` to switch themes in any view. The footer shows the active theme.
+Enter `/theme` to list names or `/theme dracula` to choose one directly.
+Analy saves your choice in its local database and restores it on startup.
+
+Tokyo Night (`tokyonight`) is the default. The other palettes are Dracula
+(`dracula`), Catppuccin Mocha (`mocha`), Nord (`nord`), Gruvbox Dark
+(`gruvbox`), and Solarized Dark (`solarized`). The colors draw inspiration
+from [Kitty's terminal themes](https://github.com/kovidgoyal/kitty-themes).
 
 ## Config
 

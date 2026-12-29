@@ -3,6 +3,7 @@ mod collector;
 mod config;
 mod skills;
 mod store;
+mod theme;
 mod ui;
 
 use analytics::{app_bucket_totals, bucket_totals, query, RangeKind};
@@ -31,6 +32,9 @@ fn main() -> Result<()> {
 
     let mut app = App {
         view: View::Dashboard,
+        theme: store.load_theme()?,
+        trend: false,
+        bars: false,
         kind: RangeKind::Day,
         ref_date: Local::now().date_naive(),
         input: String::new(),
@@ -136,6 +140,13 @@ fn run(
 
         match key.code {
             KeyCode::Char('q') => break,
+            KeyCode::Char('c') => select_theme(app, store, app.theme.next()),
+            KeyCode::Char('?') => app.show_help = !app.show_help,
+            KeyCode::Char('b') => app.bars = !app.bars,
+            KeyCode::Char('t') => app.trend = !app.trend,
+            KeyCode::Char('d') => set_kind(app, "day"),
+            KeyCode::Char('w') => set_kind(app, "week"),
+            KeyCode::Char('m') => set_kind(app, "month"),
             KeyCode::Tab => {
                 app.view = match app.view {
                     View::Dashboard => View::Analytics,
@@ -172,6 +183,7 @@ fn run(
             key.code,
             KeyCode::Char('1')
                 | KeyCode::Char('2')
+                | KeyCode::Char('d' | 'w' | 'm')
                 | KeyCode::Char('h')
                 | KeyCode::Char('l')
                 | KeyCode::Char('g')
@@ -186,6 +198,16 @@ fn run(
     Ok(())
 }
 
+fn select_theme(app: &mut App, store: &store::Store, theme: &'static theme::Theme) {
+    app.theme = theme;
+    if store.save_theme(theme).is_err() {
+        app.message = format!(
+            "{} applied for this session only. Could not save theme.",
+            theme.name
+        );
+    }
+}
+
 /// Returns true when the app should quit.
 fn exec_command(
     app: &mut App,
@@ -197,6 +219,21 @@ fn exec_command(
     match parts.first().copied().unwrap_or("") {
         "quit" | "q" => return Ok(true),
         "help" => app.show_help = !app.show_help,
+        "theme" => {
+            if let ["theme", name] = parts.as_slice() {
+                if let Some(theme) = theme::find(name) {
+                    select_theme(app, store, theme);
+                    return Ok(false);
+                }
+            }
+            let names = theme::THEMES
+                .iter()
+                .map(|t| t.name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            app.message = format!("Themes: {names}");
+            return Ok(false);
+        }
         "dashboard" => {
             app.view = View::Dashboard;
             app.kind = RangeKind::Day;
