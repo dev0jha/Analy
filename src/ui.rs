@@ -250,7 +250,15 @@ fn draw_dashboard(f: &mut Frame, app: &App, area: Rect) {
     ] {
         periods.extend(tab(theme, key, rest, app.kind == kind));
     }
-    let inner = pane(theme, f, summary, Line::from(periods), date, false);
+    // Keep the date visible: drop the clock first when both cannot fit.
+    let time = Local::now().format("%H:%M:%S").to_string();
+    let title_w: usize = periods.iter().map(|s| s.width()).sum();
+    let meta = if title_w + date.len() + 1 + time.len() + 6 > summary.width as usize {
+        date
+    } else {
+        format!("{date} · {time}")
+    };
+    let inner = pane(theme, f, summary, Line::from(periods), meta, false);
     render_summary(f, inner, app);
     let mut graphs = tab(theme, "", "Activity", !app.trend);
     graphs.extend(tab(theme, "T", "rend", app.trend));
@@ -491,6 +499,15 @@ fn render_summary(f: &mut Frame, a: Rect, app: &App) {
     }
     tabs.push(Span::styled(" h/l period", theme.text));
     f.render_widget(Line::from(tabs), row(a, a.height - 1));
+    if a.height >= 4 {
+        centered(
+            f,
+            left,
+            a.height - 2,
+            format!("Now  {}", Local::now().format("%H:%M:%S")),
+            bold(theme.bright),
+        );
+    }
 }
 fn render_apps(f: &mut Frame, a: Rect, app: &App) {
     let theme = app.theme;
@@ -730,15 +747,14 @@ fn render_footer(f: &mut Frame, a: Rect, app: &App) {
         View::Skills => "skills",
     };
     let mut spans = vec![Span::styled(" Analy ", theme.text)];
+    let now = Local::now().format("%H:%M:%S");
     if a.width >= 112 {
         spans.push(Span::styled(
-            format!(
-                "v{} │ {} ",
-                env!("CARGO_PKG_VERSION"),
-                Local::now().format("%H:%M:%S")
-            ),
+            format!("v{} │ {} ", env!("CARGO_PKG_VERSION"), now),
             theme.text,
         ));
+    } else {
+        spans.push(Span::styled(format!("{now} "), theme.text));
     }
     spans.extend([
         Span::styled("│ Focus: ", theme.text),
@@ -748,10 +764,10 @@ fn render_footer(f: &mut Frame, a: Rect, app: &App) {
         Span::styled(" │ c Theme: ", theme.text),
         Span::styled(theme.name, bold(theme.accent)),
     ]);
-    let controls = if a.width >= 94 {
+    let controls = if a.width >= 100 { // worst-case footer (dashboard+9-char theme) is 100 cells
         " │ Tab: switch · / command · ? help · q quit"
     } else {
-        " │ Tab / ? help q quit"
+        " │ ? help q quit" // narrow: room for the clock instead of "Tab /"
     };
     spans.push(Span::styled(controls, theme.text));
     f.render_widget(Line::from(spans), a);
@@ -1201,7 +1217,7 @@ mod tests {
                 let values: Vec<_> = lines
                     .take_while(|line| !line.contains("[g today]"))
                     .map(|line| line.chars().skip(x).take(19).collect::<String>())
-                    .filter(|text| !text.trim().is_empty())
+                    .filter(|text| !text.trim().is_empty() && !text.contains("Now"))
                     .collect();
                 if height == 18 {
                     assert_eq!(values.len(), 1);
@@ -1226,6 +1242,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wall_clock_shows_in_clock_pane_and_footer_even_when_narrow() {
+        let app = sample_app(View::Dashboard);
+        let before = Local::now().format("%H:%M").to_string();
+        let output = screen(&app, 80, 30); // < 112 cols: footer used to hide the time
+        let after = Local::now().format("%H:%M").to_string();
+        assert!(output.contains("Now"), "peak hour pane missing Now line:\n{output}");
+        let now_line = output.lines().find(|l| l.contains("Now")).unwrap();
+        let now_x = now_line.find("Now").unwrap();
+        assert!(
+            now_x >= 20,
+            "Now line should sit under Peak hour (right pane), x={now_x}:\n{now_line}"
+        );
+        let header = output.lines().next().unwrap_or("");
+        assert!(
+            header.contains(&before) || header.contains(&after),
+            "summary pane header missing time ({before}/{after}): {header}"
+        );
+        let footer = output.lines().last().unwrap_or("");
+        assert!(
+            footer.contains(&before) || footer.contains(&after),
+            "footer missing time ({before}/{after}): {footer}"
+        );
+        // 94-99 cols used to pick long controls and clip "q quit".
+        let out96 = screen(&app, 96, 30);
+        assert!(out96.lines().last().unwrap_or("").contains("q quit"), "q quit clipped at 96 cols");
     }
 
     #[test]

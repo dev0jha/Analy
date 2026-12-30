@@ -105,7 +105,7 @@ mod tests {
             "---\nname: good\ndescription: works\n---\n",
         )
         .unwrap();
-        let r = scan(&[base.clone()]);
+        let r = scan(std::slice::from_ref(&base));
         assert_eq!(r.loaded.len(), 1);
         assert_eq!(r.loaded[0].name, "good");
         assert_eq!(r.broken.len(), 1);

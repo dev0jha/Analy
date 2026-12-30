@@ -10,15 +10,45 @@ use analytics::{app_bucket_totals, bucket_totals, query, RangeKind};
 use anyhow::Result;
 use chrono::Local;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
-use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
-};
-use crossterm::ExecutableCommand;
-use std::io::{stdout, Stdout};
+use std::io::{IsTerminal, Stdout};
 use std::time::Duration;
 use ui::{App, View};
 
+const HELP: &str = "\
+Analy (win-analytics) - Windows terminal app-usage tracker (TUI)
+
+Usage: analy [--help|--version]
+
+Run with no arguments in a terminal to open the dashboard.
+Tracks how long each app is in the foreground (day/week/month),
+plus OpenCode skills loaded on this machine. Local only, no network.
+
+Keys: Tab/1/2/3 views, d/w/m range, h/l or arrows period,
+      t trend, b bars, c theme, ? help, / commands, q quit
+Data: %APPDATA%\\win-analytics\\ (override with WIN_ANALYTICS_HOME)
+";
+
 fn main() -> Result<()> {
+    // --help/--version and non-TTY (piped/redirected) must not enter the TUI:
+    // crossterm/ratatui would garble output and wait forever for keys.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        print!("{HELP}");
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "-V" || a == "--version") {
+        println!("analy {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if !args.is_empty() {
+        eprint!("analy: unknown argument(s): {}\n\n{HELP}", args.join(" "));
+        std::process::exit(2);
+    }
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        eprint!("analy: needs an interactive terminal (stdin/stdout is not a TTY).\nRun it in Windows Terminal / pwsh, or use `analy --help`.\n");
+        std::process::exit(2);
+    }
+
     let dir = config::Config::data_dir();
     let cfg = config::Config::load_or_create(&dir)?;
     let skill_roots: Vec<std::path::PathBuf> = if cfg.opencode.skill_roots.is_empty() {
@@ -84,10 +114,22 @@ fn run(
     skill_roots: &[std::path::PathBuf],
 ) -> Result<()> {
     let mut last_refresh = std::time::Instant::now();
+    let mut last_sample = std::time::Instant::now();
     loop {
         // Drain collector samples into SQLite (main thread = sole DB writer).
         let mut changed = false;
         while let Ok(s) = rx.try_recv() {
+            last_sample = std::time::Instant::now();
+            if s.exe_name.is_empty() {
+                // Host boundary (terminal prompt / desktop / Analy itself):
+                // close the session, record nothing.
+                app.foreground.clear();
+                app.foreground_exe.clear();
+                app.foreground_since = None;
+                store.close_session();
+                changed = true;
+                continue;
+            }
             app.foreground = format!("{} -- {}", s.exe_name, s.title);
             if s.exe_name != app.foreground_exe {
                 app.foreground_exe = s.exe_name.clone();
@@ -99,6 +141,15 @@ fn run(
         if changed || last_refresh.elapsed() >= Duration::from_secs(cfg.poll_secs.max(1)) {
             refresh(app, store)?;
             last_refresh = std::time::Instant::now();
+        }
+
+        // Hosts (terminal prompt, Analy's own window) send no samples, so a
+        // stale foreground would keep ticking up as "currently active".
+        if last_sample.elapsed() > Duration::from_secs(cfg.poll_secs.max(1) * 3)
+            && !app.foreground_exe.is_empty()
+        {
+            app.foreground_exe.clear();
+            app.foreground_since = None;
         }
 
         app.ticks = app.ticks.wrapping_add(1);
@@ -272,12 +323,3 @@ fn set_kind(app: &mut App, what: &str) {
     }
 }
 
-// Kept referenced so `raw mode` imports stay honest if run() is refactored.
-#[allow(dead_code)]
-fn _terminal_helpers() {
-    let _ = enable_raw_mode;
-    let _ = disable_raw_mode;
-    let _ = EnterAlternateScreen;
-    let _ = LeaveAlternateScreen;
-    let _ = stdout().execute(EnterAlternateScreen);
-}

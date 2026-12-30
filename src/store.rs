@@ -17,6 +17,7 @@ struct OpenSession {
     id: i64,
     exe_path: String,
     last_ts: DateTime<Local>,
+    samples: u32,
 }
 
 impl Store {
@@ -76,7 +77,7 @@ impl Store {
 
     pub fn ingest(&mut self, s: &Sample, cfg: &Config) -> Result<()> {
         if s.idle_secs > cfg.idle_after_secs {
-            self.open = None;
+            self.close_open();
             return Ok(());
         }
         let now = s.ts.format("%Y-%m-%dT%H:%M:%S").to_string();
@@ -93,8 +94,11 @@ impl Store {
             |r| r.get(0),
         )?;
 
+        // Window must cover the configured poll interval (min 10s, else a
+        // poll_secs=30 config would fragment and prune every session).
+        let window = (cfg.poll_secs as i64 * 2).max(10);
         let extend = match &self.open {
-            Some(o) => o.exe_path == s.exe_path && (s.ts - o.last_ts).num_seconds() <= 10,
+            Some(o) => o.exe_path == s.exe_path && (s.ts - o.last_ts).num_seconds() <= window,
             None => false,
         };
         let title: Option<&str> = if cfg.store_titles {
@@ -102,35 +106,168 @@ impl Store {
         } else {
             None
         };
-        match &mut self.open {
-            Some(o) if extend => {
-                let started = o.last_ts; // placeholder replaced below via DB row
-                let _ = started;
-                self.conn.execute(
-                    "UPDATE sessions SET ended_at = ?1, title = ?2,
-                       seconds = CAST((julianday(?1) - julianday(started_at)) * 86400 AS INTEGER)
-                     WHERE id = ?3",
-                    params![now, title, o.id],
-                )?;
-                o.last_ts = s.ts;
-            }
-            _ => {
-                self.conn.execute(
-                    "INSERT INTO sessions (app_id, title, started_at, ended_at, seconds)
-                     VALUES (?1, ?2, ?3, ?3, 0)",
-                    params![app_id, title, now],
-                )?;
-                self.open = Some(OpenSession {
-                    id: self.conn.last_insert_rowid(),
-                    exe_path: s.exe_path.clone(),
-                    last_ts: s.ts,
-                });
-            }
+        if extend {
+            let o = self.open.as_mut().expect("extend implies open session");
+            self.conn.execute(
+                "UPDATE sessions SET ended_at = ?1, title = ?2,
+                   seconds = CAST((julianday(?1) - julianday(started_at)) * 86400 + 0.5 AS INTEGER)
+                 WHERE id = ?3",
+                params![now, title, o.id],
+            )?;
+            o.last_ts = s.ts;
+            o.samples += 1;
+        } else {
+            self.close_open();
+            self.conn.execute(
+                "INSERT INTO sessions (app_id, title, started_at, ended_at, seconds)
+                 VALUES (?1, ?2, ?3, ?3, 0)",
+                params![app_id, title, now],
+            )?;
+            self.open = Some(OpenSession {
+                id: self.conn.last_insert_rowid(),
+                exe_path: s.exe_path.clone(),
+                last_ts: s.ts,
+                samples: 1,
+            });
         }
         Ok(())
     }
 
-    pub fn flush(&mut self) {
+    /// Drop the open session, deleting its row if it was seen for a single
+    /// poll only, so one-off glances don't inflate app counts. Sample count,
+    /// not the (float-derived) seconds value, decides: a genuine two-poll
+    /// session can truncate to 0s and must be preserved.
+    fn close_open(&mut self) {
+        // Peek first: if the prune DELETE fails (e.g. SQLITE_BUSY), keep the
+        // session in `open` so the next close attempt retries instead of
+        // losing the deletion. Errors are not propagated: crashing the TUI
+        // over a cosmetic 0s-row prune is worse than the row surviving.
+        if let Some(o) = &self.open {
+            if o.samples < 2
+                && self
+                    .conn
+                    .execute("DELETE FROM sessions WHERE id = ?1", params![o.id])
+                    .is_err()
+            {
+                return;
+            }
+        }
         self.open = None;
+    }
+
+    /// Session-boundary event from the collector (host foreground): close the
+    /// current session without recording anything.
+    pub fn close_session(&mut self) {
+        self.close_open();
+    }
+
+    pub fn flush(&mut self) {
+        self.close_open();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn sample(exe: &str, ts: chrono::DateTime<Local>) -> Sample {
+        Sample {
+            exe_path: format!(r"C:\Apps\{exe}"),
+            exe_name: exe.into(),
+            title: String::new(),
+            idle_secs: 0,
+            ts,
+        }
+    }
+
+    #[test]
+    fn single_poll_glance_leaves_no_zero_second_session() {
+        let dir = std::env::temp_dir().join("win-analytics-test-store");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::open(&dir.join("t.db")).unwrap();
+        let cfg = Config::default();
+        let t0 = Local.with_ymd_and_hms(2026, 12, 30, 10, 0, 0).unwrap();
+        store.ingest(&sample("glance.exe", t0), &cfg).unwrap();
+        store
+            .ingest(&sample("real.exe", t0 + chrono::Duration::seconds(2)), &cfg)
+            .unwrap();
+        store
+            .ingest(&sample("real.exe", t0 + chrono::Duration::seconds(4)), &cfg)
+            .unwrap();
+        store.flush();
+        let names: Vec<String> = {
+            let mut stmt = store
+                .conn
+                .prepare(
+                    "SELECT a.exe_name FROM sessions s JOIN apps a ON a.id=s.app_id \
+                     ORDER BY s.started_at",
+                )
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(names, ["real.exe"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_secs_30_samples_extend_one_session() {
+        let dir = std::env::temp_dir().join("win-analytics-test-store30");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::open(&dir.join("t.db")).unwrap();
+        let cfg = Config {
+            poll_secs: 30,
+            ..Config::default()
+        };
+        let t0 = Local.with_ymd_and_hms(2026, 12, 30, 10, 0, 0).unwrap();
+        for off in [0, 30, 60] {
+            store
+                .ingest(&sample("real.exe", t0 + chrono::Duration::seconds(off)), &cfg)
+                .unwrap();
+        }
+        store.flush();
+        let (count, secs): (i64, i64) = store
+            .conn
+            .query_row("SELECT COUNT(*), COALESCE(SUM(seconds),0) FROM sessions", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((count, secs), (1, 60));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_prune_is_preserved_and_retried_on_next_close() {
+        let dir = std::env::temp_dir().join("win-analytics-test-store-retry");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        let mut store = Store::open(&db).unwrap();
+        let cfg = Config::default();
+        let t0 = Local.with_ymd_and_hms(2026, 12, 30, 10, 0, 0).unwrap();
+        store.ingest(&sample("glance.exe", t0), &cfg).unwrap();
+        assert!(store.open.is_some());
+
+        // Hold an exclusive lock so the pruning DELETE fails with SQLITE_BUSY.
+        let other = Connection::open(&db).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        store.close_session();
+        assert!(store.open.is_some(), "failed DELETE must keep the pending prune");
+
+        other.execute_batch("ROLLBACK;").unwrap();
+        drop(other);
+        store.close_session();
+        assert!(store.open.is_none(), "retry must complete the prune");
+        let count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
