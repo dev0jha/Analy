@@ -250,6 +250,7 @@ fn draw_dashboard(f: &mut Frame, app: &App, area: Rect) {
     ] {
         periods.extend(tab(theme, key, rest, app.kind == kind));
     }
+    let date = format!("{date} · {}", Local::now().format("%H:%M:%S"));
     let inner = pane(theme, f, summary, Line::from(periods), date, false);
     render_summary(f, inner, app);
     let mut graphs = tab(theme, "", "Activity", !app.trend);
@@ -405,7 +406,7 @@ fn render_time(f: &mut Frame, a: Rect, app: &App) {
             a,
             live + 3,
             format!("Now  {}", Local::now().format("%H:%M:%S")),
-            theme.muted,
+            bold(theme.bright),
         );
     }
 }
@@ -1243,6 +1244,11 @@ mod tests {
         let output = screen(&app, 80, 30); // < 112 cols: footer used to hide the time
         let after = Local::now().format("%H:%M").to_string();
         assert!(output.contains("Now"), "clock pane missing Now line:\n{output}");
+        let header = output.lines().next().unwrap_or("");
+        assert!(
+            header.contains(&before) || header.contains(&after),
+            "summary pane header missing time ({before}/{after}): {header}"
+        );
         let footer = output.lines().last().unwrap_or("");
         assert!(
             footer.contains(&before) || footer.contains(&after),
