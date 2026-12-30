@@ -138,11 +138,21 @@ impl Store {
     /// not the (float-derived) seconds value, decides: a genuine two-poll
     /// session can truncate to 0s and must be preserved.
     fn close_open(&mut self) {
-        if let Some(o) = self.open.take() {
-            if o.samples < 2 {
-                let _ = self.conn.execute("DELETE FROM sessions WHERE id = ?1", params![o.id]);
+        // Peek first: if the prune DELETE fails (e.g. SQLITE_BUSY), keep the
+        // session in `open` so the next close attempt retries instead of
+        // losing the deletion. Errors are not propagated: crashing the TUI
+        // over a cosmetic 0s-row prune is worse than the row surviving.
+        if let Some(o) = &self.open {
+            if o.samples < 2
+                && self
+                    .conn
+                    .execute("DELETE FROM sessions WHERE id = ?1", params![o.id])
+                    .is_err()
+            {
+                return;
             }
         }
+        self.open = None;
     }
 
     /// Session-boundary event from the collector (host foreground): close the
@@ -228,6 +238,36 @@ mod tests {
             })
             .unwrap();
         assert_eq!((count, secs), (1, 60));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_prune_is_preserved_and_retried_on_next_close() {
+        let dir = std::env::temp_dir().join("win-analytics-test-store-retry");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("t.db");
+        let mut store = Store::open(&db).unwrap();
+        let cfg = Config::default();
+        let t0 = Local.with_ymd_and_hms(2026, 12, 30, 10, 0, 0).unwrap();
+        store.ingest(&sample("glance.exe", t0), &cfg).unwrap();
+        assert!(store.open.is_some());
+
+        // Hold an exclusive lock so the pruning DELETE fails with SQLITE_BUSY.
+        let other = Connection::open(&db).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        store.close_session();
+        assert!(store.open.is_some(), "failed DELETE must keep the pending prune");
+
+        other.execute_batch("ROLLBACK;").unwrap();
+        drop(other);
+        store.close_session();
+        assert!(store.open.is_none(), "retry must complete the prune");
+        let count: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
