@@ -400,15 +400,6 @@ fn render_time(f: &mut Frame, a: Rect, app: &App) {
         ),
         theme.green,
     );
-    if live + 3 < a.height {
-        centered(
-            f,
-            a,
-            live + 3,
-            format!("Now  {}", Local::now().format("%H:%M:%S")),
-            bold(theme.bright),
-        );
-    }
 }
 
 fn render_summary(f: &mut Frame, a: Rect, app: &App) {
@@ -501,6 +492,15 @@ fn render_summary(f: &mut Frame, a: Rect, app: &App) {
     }
     tabs.push(Span::styled(" h/l period", theme.text));
     f.render_widget(Line::from(tabs), row(a, a.height - 1));
+    if a.height >= 4 {
+        centered(
+            f,
+            left,
+            a.height - 2,
+            format!("Now  {}", Local::now().format("%H:%M:%S")),
+            bold(theme.bright),
+        );
+    }
 }
 fn render_apps(f: &mut Frame, a: Rect, app: &App) {
     let theme = app.theme;
@@ -1210,7 +1210,7 @@ mod tests {
                 let values: Vec<_> = lines
                     .take_while(|line| !line.contains("[g today]"))
                     .map(|line| line.chars().skip(x).take(19).collect::<String>())
-                    .filter(|text| !text.trim().is_empty())
+                    .filter(|text| !text.trim().is_empty() && !text.contains("Now"))
                     .collect();
                 if height == 18 {
                     assert_eq!(values.len(), 1);
@@ -1243,7 +1243,13 @@ mod tests {
         let before = Local::now().format("%H:%M").to_string();
         let output = screen(&app, 80, 30); // < 112 cols: footer used to hide the time
         let after = Local::now().format("%H:%M").to_string();
-        assert!(output.contains("Now"), "clock pane missing Now line:\n{output}");
+        assert!(output.contains("Now"), "peak hour pane missing Now line:\n{output}");
+        let now_line = output.lines().find(|l| l.contains("Now")).unwrap();
+        let now_x = now_line.find("Now").unwrap();
+        assert!(
+            now_x >= 20,
+            "Now line should sit under Peak hour (right pane), x={now_x}:\n{now_line}"
+        );
         let header = output.lines().next().unwrap_or("");
         assert!(
             header.contains(&before) || header.contains(&after),
