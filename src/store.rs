@@ -76,7 +76,7 @@ impl Store {
 
     pub fn ingest(&mut self, s: &Sample, cfg: &Config) -> Result<()> {
         if s.idle_secs > cfg.idle_after_secs {
-            self.open = None;
+            self.close_open();
             return Ok(());
         }
         let now = s.ts.format("%Y-%m-%dT%H:%M:%S").to_string();
@@ -102,35 +102,97 @@ impl Store {
         } else {
             None
         };
-        match &mut self.open {
-            Some(o) if extend => {
-                let started = o.last_ts; // placeholder replaced below via DB row
-                let _ = started;
-                self.conn.execute(
-                    "UPDATE sessions SET ended_at = ?1, title = ?2,
-                       seconds = CAST((julianday(?1) - julianday(started_at)) * 86400 AS INTEGER)
-                     WHERE id = ?3",
-                    params![now, title, o.id],
-                )?;
-                o.last_ts = s.ts;
-            }
-            _ => {
-                self.conn.execute(
-                    "INSERT INTO sessions (app_id, title, started_at, ended_at, seconds)
-                     VALUES (?1, ?2, ?3, ?3, 0)",
-                    params![app_id, title, now],
-                )?;
-                self.open = Some(OpenSession {
-                    id: self.conn.last_insert_rowid(),
-                    exe_path: s.exe_path.clone(),
-                    last_ts: s.ts,
-                });
-            }
+        if extend {
+            let o = self.open.as_mut().expect("extend implies open session");
+            self.conn.execute(
+                "UPDATE sessions SET ended_at = ?1, title = ?2,
+                   seconds = CAST((julianday(?1) - julianday(started_at)) * 86400 AS INTEGER)
+                 WHERE id = ?3",
+                params![now, title, o.id],
+            )?;
+            o.last_ts = s.ts;
+        } else {
+            self.close_open();
+            self.conn.execute(
+                "INSERT INTO sessions (app_id, title, started_at, ended_at, seconds)
+                 VALUES (?1, ?2, ?3, ?3, 0)",
+                params![app_id, title, now],
+            )?;
+            self.open = Some(OpenSession {
+                id: self.conn.last_insert_rowid(),
+                exe_path: s.exe_path.clone(),
+                last_ts: s.ts,
+            });
         }
         Ok(())
     }
 
+    /// Drop the open session, deleting its row if it never got past 0s
+    /// (seen for a single poll) so one-off glances don't inflate app counts.
+    fn close_open(&mut self) {
+        if let Some(o) = self.open.take() {
+            let secs: i64 = self
+                .conn
+                .query_row("SELECT seconds FROM sessions WHERE id = ?1", params![o.id], |r| {
+                    r.get(0)
+                })
+                .unwrap_or(1);
+            if secs == 0 {
+                let _ = self.conn.execute("DELETE FROM sessions WHERE id = ?1", params![o.id]);
+            }
+        }
+    }
+
     pub fn flush(&mut self) {
-        self.open = None;
+        self.close_open();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn sample(exe: &str, ts: chrono::DateTime<Local>) -> Sample {
+        Sample {
+            exe_path: format!(r"C:\Apps\{exe}"),
+            exe_name: exe.into(),
+            title: String::new(),
+            idle_secs: 0,
+            ts,
+        }
+    }
+
+    #[test]
+    fn single_poll_glance_leaves_no_zero_second_session() {
+        let dir = std::env::temp_dir().join("win-analytics-test-store");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::open(&dir.join("t.db")).unwrap();
+        let cfg = Config::default();
+        let t0 = Local.with_ymd_and_hms(2026, 12, 30, 10, 0, 0).unwrap();
+        store.ingest(&sample("glance.exe", t0), &cfg).unwrap();
+        store
+            .ingest(&sample("real.exe", t0 + chrono::Duration::seconds(2)), &cfg)
+            .unwrap();
+        store
+            .ingest(&sample("real.exe", t0 + chrono::Duration::seconds(4)), &cfg)
+            .unwrap();
+        store.flush();
+        let names: Vec<String> = {
+            let mut stmt = store
+                .conn
+                .prepare(
+                    "SELECT a.exe_name FROM sessions s JOIN apps a ON a.id=s.app_id \
+                     ORDER BY s.started_at",
+                )
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(names, ["real.exe"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

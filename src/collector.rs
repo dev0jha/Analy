@@ -45,6 +45,7 @@ pub fn display_name(exe_name: &str) -> String {
         "cmd" => "Command Prompt",
         "conhost" => "Console",
         "opencode" => "OpenCode",
+        "t3 code (beta)" | "t3 code" => "T3 Code",
         "cargo" => "Cargo (Rust)",
         "rustc" => "Rust Compiler",
         "git" => "Git",
@@ -98,6 +99,21 @@ const HELPERS: &[&str] = &[
 
 fn is_shell(exe: &str) -> bool {
     SHELLS.contains(&exe.to_lowercase().as_str())
+}
+
+/// Hosts/containers are never counted as apps: a terminal at its prompt, the
+/// shell desktop, or Analy itself. Only the software inside them counts
+/// (T3 Code, OpenCode in a terminal, Chrome, ...), so a sample resolving to
+/// one of these is dropped instead of recorded.
+const HOSTS: &[&str] = &[
+    "explorer.exe",
+    "analy.exe",
+    "win-analytics.exe",
+];
+
+fn is_host(exe: &str) -> bool {
+    let e = exe.to_lowercase();
+    SHELLS.contains(&e.as_str()) || HELPERS.contains(&e.as_str()) || HOSTS.contains(&e.as_str())
 }
 
 #[derive(Debug, Clone)]
@@ -275,8 +291,8 @@ fn sample_now() -> Option<Sample> {
             pid
         };
         let exe_path = exe_path_for_pid(eff_pid).or_else(|| exe_path_for_pid(pid))?;
-        if exe_path.is_empty() {
-            return None;
+        if exe_path.is_empty() || is_host(&exe_name_of(&exe_path)) {
+            return None; // terminal prompt / desktop shell / Analy itself: not an app
         }
 
         let mut tbuf = vec![0u16; 512];
@@ -307,9 +323,20 @@ mod tests {
         assert_eq!(display_name("windowsterminal.exe"), "Windows Terminal");
         assert_eq!(display_name("pwsh.exe"), "PowerShell");
         assert_eq!(display_name("opencode.exe"), "OpenCode");
+        assert_eq!(display_name("T3 Code (Beta).exe"), "T3 Code");
         assert_eq!(display_name("code.exe"), "VS Code");
         assert_eq!(display_name("someapp.exe"), "someapp");
         assert_eq!(display_name("SomeApp.EXE"), "SomeApp");
+    }
+
+    #[test]
+    fn hosts_are_never_counted_but_software_is() {
+        for host in ["WindowsTerminal.exe", "pwsh.exe", "conhost.exe", "explorer.exe", "analy.exe"] {
+            assert!(is_host(host), "{host} should be a host");
+        }
+        for app in ["T3 Code (Beta).exe", "opencode.exe", "chrome.exe", "Code.exe"] {
+            assert!(!is_host(app), "{app} is real software");
+        }
     }
 
     #[test]
