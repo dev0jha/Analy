@@ -399,6 +399,15 @@ fn render_time(f: &mut Frame, a: Rect, app: &App) {
         ),
         theme.green,
     );
+    if live + 3 < a.height {
+        centered(
+            f,
+            a,
+            live + 3,
+            format!("Now  {}", Local::now().format("%H:%M:%S")),
+            theme.muted,
+        );
+    }
 }
 
 fn render_summary(f: &mut Frame, a: Rect, app: &App) {
@@ -730,15 +739,14 @@ fn render_footer(f: &mut Frame, a: Rect, app: &App) {
         View::Skills => "skills",
     };
     let mut spans = vec![Span::styled(" Analy ", theme.text)];
+    let now = Local::now().format("%H:%M:%S");
     if a.width >= 112 {
         spans.push(Span::styled(
-            format!(
-                "v{} │ {} ",
-                env!("CARGO_PKG_VERSION"),
-                Local::now().format("%H:%M:%S")
-            ),
+            format!("v{} │ {} ", env!("CARGO_PKG_VERSION"), now),
             theme.text,
         ));
+    } else {
+        spans.push(Span::styled(format!("{now} "), theme.text));
     }
     spans.extend([
         Span::styled("│ Focus: ", theme.text),
@@ -751,7 +759,7 @@ fn render_footer(f: &mut Frame, a: Rect, app: &App) {
     let controls = if a.width >= 94 {
         " │ Tab: switch · / command · ? help · q quit"
     } else {
-        " │ Tab / ? help q quit"
+        " │ ? help q quit" // narrow: room for the clock instead of "Tab /"
     };
     spans.push(Span::styled(controls, theme.text));
     f.render_widget(Line::from(spans), a);
@@ -1226,6 +1234,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wall_clock_shows_in_clock_pane_and_footer_even_when_narrow() {
+        let app = sample_app(View::Dashboard);
+        let before = Local::now().format("%H:%M").to_string();
+        let output = screen(&app, 80, 30); // < 112 cols: footer used to hide the time
+        let after = Local::now().format("%H:%M").to_string();
+        assert!(output.contains("Now"), "clock pane missing Now line:\n{output}");
+        let footer = output.lines().last().unwrap_or("");
+        assert!(
+            footer.contains(&before) || footer.contains(&after),
+            "footer missing time ({before}/{after}): {footer}"
+        );
     }
 
     #[test]
