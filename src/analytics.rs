@@ -77,23 +77,24 @@ pub struct Summary {
 
 pub fn query(conn: &Connection, kind: RangeKind, ref_date: NaiveDate) -> Result<Summary> {
     let (from, to) = kind.bounds(ref_date);
-    let mut sum = Summary::default();
-
-    sum.total_secs = conn.query_row(
-        "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE started_at >= ?1 AND started_at < ?2",
-        params![from, to],
-        |r| r.get(0),
-    )?;
-    sum.distinct_apps = conn.query_row(
-        "SELECT COUNT(DISTINCT app_id) FROM sessions WHERE started_at >= ?1 AND started_at < ?2",
-        params![from, to],
-        |r| r.get(0),
-    )?;
-    sum.longest_secs = conn.query_row(
-        "SELECT COALESCE(MAX(seconds),0) FROM sessions WHERE started_at >= ?1 AND started_at < ?2",
-        params![from, to],
-        |r| r.get(0),
-    )?;
+    let mut sum = Summary {
+        total_secs: conn.query_row(
+            "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE started_at >= ?1 AND started_at < ?2",
+            params![from, to],
+            |r| r.get(0),
+        )?,
+        distinct_apps: conn.query_row(
+            "SELECT COUNT(DISTINCT app_id) FROM sessions WHERE started_at >= ?1 AND started_at < ?2",
+            params![from, to],
+            |r| r.get(0),
+        )?,
+        longest_secs: conn.query_row(
+            "SELECT COALESCE(MAX(seconds),0) FROM sessions WHERE started_at >= ?1 AND started_at < ?2",
+            params![from, to],
+            |r| r.get(0),
+        )?,
+        ..Default::default()
+    };
 
     let mut stmt = conn.prepare(
         "SELECT a.exe_name, a.exe_path, a.category, SUM(s.seconds) FROM sessions s
