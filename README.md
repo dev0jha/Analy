@@ -14,6 +14,11 @@ plus how many OpenCode skills are loaded on this machine.
 - **Analytics** — same picture over a day, week, or month
 - **Skills** — scans OpenCode skill roots on this machine and lists loaded
   skills (a skill counts as loaded when its folder has a `SKILL.md`)
+- **Hosts are not counted as apps** — a terminal at its prompt, `explorer.exe`,
+  and Analy itself are skipped; only the software inside them is recorded
+  (e.g. T3 Code or OpenCode running in Windows Terminal)
+- **Wall clock** — live time in the summary header, at the bottom of the
+  Peak hour pane, and in the footer at any terminal width
 - Local only: one SQLite database, no account, no sync, no network.
   Foreground-app metadata only — no keystrokes, screenshots, or clipboard.
 

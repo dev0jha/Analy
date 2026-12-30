@@ -32,6 +32,11 @@ fn main() -> Result<()> {
     // --help/--version and non-TTY (piped/redirected) must not enter the TUI:
     // crossterm/ratatui would garble output and wait forever for keys.
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let known = |a: &String| matches!(a.as_str(), "-h" | "--help" | "-V" | "--version");
+    if let Some(bad) = args.iter().find(|a| !known(a)) {
+        eprint!("analy: unknown argument: {bad}\n\n{HELP}");
+        std::process::exit(2);
+    }
     if args.iter().any(|a| a == "-h" || a == "--help") {
         print!("{HELP}");
         return Ok(());
@@ -39,10 +44,6 @@ fn main() -> Result<()> {
     if args.iter().any(|a| a == "-V" || a == "--version") {
         println!("analy {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
-    }
-    if !args.is_empty() {
-        eprint!("analy: unknown argument(s): {}\n\n{HELP}", args.join(" "));
-        std::process::exit(2);
     }
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         eprint!("analy: needs an interactive terminal (stdin/stdout is not a TTY).\nRun it in Windows Terminal / pwsh, or use `analy --help`.\n");

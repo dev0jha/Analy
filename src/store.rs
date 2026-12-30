@@ -248,6 +248,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("t.db");
         let mut store = Store::open(&db).unwrap();
+        store.conn.busy_timeout(std::time::Duration::ZERO).unwrap();
         let cfg = Config::default();
         let t0 = Local.with_ymd_and_hms(2026, 12, 30, 10, 0, 0).unwrap();
         store.ingest(&sample("glance.exe", t0), &cfg).unwrap();
