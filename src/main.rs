@@ -114,10 +114,12 @@ fn run(
     skill_roots: &[std::path::PathBuf],
 ) -> Result<()> {
     let mut last_refresh = std::time::Instant::now();
+    let mut last_sample = std::time::Instant::now();
     loop {
         // Drain collector samples into SQLite (main thread = sole DB writer).
         let mut changed = false;
         while let Ok(s) = rx.try_recv() {
+            last_sample = std::time::Instant::now();
             app.foreground = format!("{} -- {}", s.exe_name, s.title);
             if s.exe_name != app.foreground_exe {
                 app.foreground_exe = s.exe_name.clone();
@@ -129,6 +131,15 @@ fn run(
         if changed || last_refresh.elapsed() >= Duration::from_secs(cfg.poll_secs.max(1)) {
             refresh(app, store)?;
             last_refresh = std::time::Instant::now();
+        }
+
+        // Hosts (terminal prompt, Analy's own window) send no samples, so a
+        // stale foreground would keep ticking up as "currently active".
+        if last_sample.elapsed() > Duration::from_secs(cfg.poll_secs.max(1) * 3)
+            && !app.foreground_exe.is_empty()
+        {
+            app.foreground_exe.clear();
+            app.foreground_since = None;
         }
 
         app.ticks = app.ticks.wrapping_add(1);
