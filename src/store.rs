@@ -17,6 +17,7 @@ struct OpenSession {
     id: i64,
     exe_path: String,
     last_ts: DateTime<Local>,
+    samples: u32,
 }
 
 impl Store {
@@ -93,8 +94,11 @@ impl Store {
             |r| r.get(0),
         )?;
 
+        // Window must cover the configured poll interval (min 10s, else a
+        // poll_secs=30 config would fragment and prune every session).
+        let window = (cfg.poll_secs as i64 * 2).max(10);
         let extend = match &self.open {
-            Some(o) => o.exe_path == s.exe_path && (s.ts - o.last_ts).num_seconds() <= 10,
+            Some(o) => o.exe_path == s.exe_path && (s.ts - o.last_ts).num_seconds() <= window,
             None => false,
         };
         let title: Option<&str> = if cfg.store_titles {
@@ -106,11 +110,12 @@ impl Store {
             let o = self.open.as_mut().expect("extend implies open session");
             self.conn.execute(
                 "UPDATE sessions SET ended_at = ?1, title = ?2,
-                   seconds = CAST((julianday(?1) - julianday(started_at)) * 86400 AS INTEGER)
+                   seconds = CAST((julianday(?1) - julianday(started_at)) * 86400 + 0.5 AS INTEGER)
                  WHERE id = ?3",
                 params![now, title, o.id],
             )?;
             o.last_ts = s.ts;
+            o.samples += 1;
         } else {
             self.close_open();
             self.conn.execute(
@@ -122,25 +127,28 @@ impl Store {
                 id: self.conn.last_insert_rowid(),
                 exe_path: s.exe_path.clone(),
                 last_ts: s.ts,
+                samples: 1,
             });
         }
         Ok(())
     }
 
-    /// Drop the open session, deleting its row if it never got past 0s
-    /// (seen for a single poll) so one-off glances don't inflate app counts.
+    /// Drop the open session, deleting its row if it was seen for a single
+    /// poll only, so one-off glances don't inflate app counts. Sample count,
+    /// not the (float-derived) seconds value, decides: a genuine two-poll
+    /// session can truncate to 0s and must be preserved.
     fn close_open(&mut self) {
         if let Some(o) = self.open.take() {
-            let secs: i64 = self
-                .conn
-                .query_row("SELECT seconds FROM sessions WHERE id = ?1", params![o.id], |r| {
-                    r.get(0)
-                })
-                .unwrap_or(1);
-            if secs == 0 {
+            if o.samples < 2 {
                 let _ = self.conn.execute("DELETE FROM sessions WHERE id = ?1", params![o.id]);
             }
         }
+    }
+
+    /// Session-boundary event from the collector (host foreground): close the
+    /// current session without recording anything.
+    pub fn close_session(&mut self) {
+        self.close_open();
     }
 
     pub fn flush(&mut self) {
@@ -193,6 +201,33 @@ mod tests {
                 .collect()
         };
         assert_eq!(names, ["real.exe"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_secs_30_samples_extend_one_session() {
+        let dir = std::env::temp_dir().join("win-analytics-test-store30");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::open(&dir.join("t.db")).unwrap();
+        let cfg = Config {
+            poll_secs: 30,
+            ..Config::default()
+        };
+        let t0 = Local.with_ymd_and_hms(2026, 12, 30, 10, 0, 0).unwrap();
+        for off in [0, 30, 60] {
+            store
+                .ingest(&sample("real.exe", t0 + chrono::Duration::seconds(off)), &cfg)
+                .unwrap();
+        }
+        store.flush();
+        let (count, secs): (i64, i64) = store
+            .conn
+            .query_row("SELECT COUNT(*), COALESCE(SUM(seconds),0) FROM sessions", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((count, secs), (1, 60));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

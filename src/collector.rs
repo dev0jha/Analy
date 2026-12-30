@@ -291,8 +291,19 @@ fn sample_now() -> Option<Sample> {
             pid
         };
         let exe_path = exe_path_for_pid(eff_pid).or_else(|| exe_path_for_pid(pid))?;
-        if exe_path.is_empty() || is_host(&exe_name_of(&exe_path)) {
-            return None; // terminal prompt / desktop shell / Analy itself: not an app
+        if exe_path.is_empty() {
+            return None;
+        }
+        if is_host(&exe_name_of(&exe_path)) {
+            // Session boundary, not an app: empty exe_name tells the store to
+            // close the current session without recording host time.
+            return Some(Sample {
+                exe_path: String::new(),
+                exe_name: String::new(),
+                title: String::new(),
+                idle_secs: idle_secs(),
+                ts: Local::now(),
+            });
         }
 
         let mut tbuf = vec![0u16; 512];

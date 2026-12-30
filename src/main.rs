@@ -120,6 +120,16 @@ fn run(
         let mut changed = false;
         while let Ok(s) = rx.try_recv() {
             last_sample = std::time::Instant::now();
+            if s.exe_name.is_empty() {
+                // Host boundary (terminal prompt / desktop / Analy itself):
+                // close the session, record nothing.
+                app.foreground.clear();
+                app.foreground_exe.clear();
+                app.foreground_since = None;
+                store.close_session();
+                changed = true;
+                continue;
+            }
             app.foreground = format!("{} -- {}", s.exe_name, s.title);
             if s.exe_name != app.foreground_exe {
                 app.foreground_exe = s.exe_name.clone();

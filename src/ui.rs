@@ -250,8 +250,15 @@ fn draw_dashboard(f: &mut Frame, app: &App, area: Rect) {
     ] {
         periods.extend(tab(theme, key, rest, app.kind == kind));
     }
-    let date = format!("{date} · {}", Local::now().format("%H:%M:%S"));
-    let inner = pane(theme, f, summary, Line::from(periods), date, false);
+    // Keep the date visible: drop the clock first when both cannot fit.
+    let time = Local::now().format("%H:%M:%S").to_string();
+    let title_w: usize = periods.iter().map(|s| s.width()).sum();
+    let meta = if title_w + date.len() + 1 + time.len() + 6 > summary.width as usize {
+        date
+    } else {
+        format!("{date} · {time}")
+    };
+    let inner = pane(theme, f, summary, Line::from(periods), meta, false);
     render_summary(f, inner, app);
     let mut graphs = tab(theme, "", "Activity", !app.trend);
     graphs.extend(tab(theme, "T", "rend", app.trend));
@@ -757,7 +764,7 @@ fn render_footer(f: &mut Frame, a: Rect, app: &App) {
         Span::styled(" │ c Theme: ", theme.text),
         Span::styled(theme.name, bold(theme.accent)),
     ]);
-    let controls = if a.width >= 94 {
+    let controls = if a.width >= 100 { // worst-case footer (dashboard+9-char theme) is 100 cells
         " │ Tab: switch · / command · ? help · q quit"
     } else {
         " │ ? help q quit" // narrow: room for the clock instead of "Tab /"
@@ -1260,6 +1267,9 @@ mod tests {
             footer.contains(&before) || footer.contains(&after),
             "footer missing time ({before}/{after}): {footer}"
         );
+        // 94-99 cols used to pick long controls and clip "q quit".
+        let out96 = screen(&app, 96, 30);
+        assert!(out96.lines().last().unwrap_or("").contains("q quit"), "q quit clipped at 96 cols");
     }
 
     #[test]
